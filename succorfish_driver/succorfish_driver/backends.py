@@ -263,7 +263,7 @@ def unity_tx_payload(line):
         except ValueError:
             return line[2:]
     if line.startswith("$K"):
-        # Telemetry update: Teensy stores $K bytes as-is (no TEL: prefix).
+        # Telemetry update: Teensy stores $K bytes as-is.
         rest = line[2:]
         if len(rest) >= 2:
             try:

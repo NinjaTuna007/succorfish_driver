@@ -1,0 +1,215 @@
+"""NM3 data-frame codec. No ROS and no serial port.
+
+The modem frame is ``$B`` / ``#B``, ``$U`` / ``#U``, and ``#R``. The address is
+the three-digit modem id (0–255). The two-digit length counts payload bytes.
+Anything after that payload is an optional ASCII trailer (``Q`` link quality,
+``D`` Doppler, ``T`` timestamp), not part of the payload.
+
+Application layouts (ASCII position, DCCL, the stick timestamp envelope)
+stay with the caller. This module only cuts the header.
+"""
+
+from dataclasses import dataclass
+
+
+def _as_bytes(data):
+    if isinstance(data, (bytes, bytearray, memoryview)):
+        return bytes(data)
+    if isinstance(data, str):
+        # Latin-1 so a binary blob that arrived as a str still round-trips.
+        return data.encode('latin-1')
+    raise TypeError(f'expected bytes or str, got {type(data)!r}')
+
+
+def _digits2(buf, offset):
+    """Two-digit ASCII integer at ``offset``, or None."""
+    if offset + 2 > len(buf):
+        return None
+    a, b = buf[offset], buf[offset + 1]
+    if 0x30 <= a <= 0x39 and 0x30 <= b <= 0x39:
+        return (a - 0x30) * 10 + (b - 0x30)
+    return None
+
+
+def _all_digits(buf, start, end):
+    return all(0x30 <= buf[i] <= 0x39 for i in range(start, end))
+
+
+def header_layout(buf):
+    """Length-prefixed ``#B`` / ``#U`` layout, for the UART assembler.
+
+    Returns ``(payload_start, nbytes)``, ``'incomplete'`` when the header is
+    still short, or ``None`` when ``buf`` is not a data frame.
+    """
+    if not buf:
+        return None
+    if buf[0] != 0x23:  # '#'
+        return None
+    if len(buf) < 2:
+        return 'incomplete'
+    if buf[1] == 0x42:  # 'B'  #B<aaa><nn>
+        if len(buf) < 7:
+            return 'incomplete'
+        if not _all_digits(buf, 2, 7):
+            return None
+        return (7, _digits2(buf, 5))
+    if buf[1] == 0x55:  # 'U'  #U<nn>
+        if len(buf) < 4:
+            return 'incomplete'
+        n = _digits2(buf, 2)
+        if n is None:
+            return None
+        return (4, n)
+    return None
+
+
+def length_prefixed(prefix, payload):
+    """``prefix`` plus a two-digit byte count plus ``payload``.
+
+    ``prefix`` is ASCII (``b'$B'``, ``b'$K'``, …). ``payload`` is ``bytes`` or
+    ``str``. The length field is always two digits, so a 5-byte payload is
+    ``05``. Payloads longer than 99 bytes do not fit the field.
+    """
+    raw = _as_bytes(payload)
+    if len(raw) > 99:
+        raise ValueError(f'payload is {len(raw)} bytes; NM3 length is two digits')
+    if isinstance(prefix, str):
+        prefix = prefix.encode('ascii')
+    return prefix + f'{len(raw):02d}'.encode('ascii') + raw
+
+
+def build_broadcast(payload):
+    """``$B<nn><payload>``."""
+    return length_prefixed(b'$B', payload)
+
+
+def build_unicast(address, payload):
+    """``$U<aaa><nn><payload>``. ``address`` is the destination modem id."""
+    addr = int(address)
+    if addr < 0 or addr > 255:
+        raise ValueError(f'modem address {addr} is outside 0–255')
+    raw = _as_bytes(payload)
+    if len(raw) > 99:
+        raise ValueError(f'payload is {len(raw)} bytes; NM3 length is two digits')
+    return b'$U' + f'{addr:03d}'.encode('ascii') + f'{len(raw):02d}'.encode('ascii') + raw
+
+
+def _parse_trailer(trailer):
+    """``Q<ll>``, ``D<±ddd>``, ``T<digits>`` in any order, then stop."""
+    lqi = doppler = timestamp = None
+    i = 0
+    while i < len(trailer):
+        tag = trailer[i]
+        if tag == ord('Q') and i + 3 <= len(trailer) and _all_digits(trailer, i + 1, i + 3):
+            lqi = int(trailer[i + 1:i + 3])
+            i += 3
+            continue
+        if (
+            tag == ord('D')
+            and i + 5 <= len(trailer)
+            and trailer[i + 1] in (ord('+'), ord('-'))
+            and _all_digits(trailer, i + 2, i + 5)
+        ):
+            doppler = int(trailer[i + 1:i + 5])
+            i += 5
+            continue
+        if tag == ord('T') and i + 2 <= len(trailer) and 0x30 <= trailer[i + 1] <= 0x39:
+            j = i + 1
+            while j < len(trailer) and 0x30 <= trailer[j] <= 0x39:
+                j += 1
+            timestamp = int(trailer[i + 1:j])
+            i = j
+            continue
+        break
+    return lqi, doppler, timestamp
+
+
+@dataclass(frozen=True)
+class Nm3Frame:
+    """One NM3 data or range frame.
+
+    ``source_id`` is the zero-padded modem address (``'111'``). Unicast
+    uplinks (``#U``) do not carry a source address, so it is ``None``.
+    ``range_ticks`` is set only for ``#R`` replies.
+    """
+
+    kind: str
+    payload: bytes
+    source_address: int = None
+    lqi: int = None
+    doppler: int = None
+    timestamp_count: int = None
+    range_ticks: int = None
+
+    @property
+    def source_id(self):
+        if self.source_address is None:
+            return None
+        return f'{self.source_address:03d}'
+
+    def payload_text(self):
+        """ASCII payload, or None when the bytes are not ASCII."""
+        try:
+            return self.payload.decode('ascii')
+        except UnicodeDecodeError:
+            return None
+
+
+def parse(frame):
+    """Parse one complete frame (CRLF already removed).
+
+    Accepts ``#B``, ``#U``, and ``#R``. Returns ``None`` when the bytes are
+    not that frame or the length field overruns the buffer.
+    """
+    raw = _as_bytes(frame)
+    if len(raw) >= 2 and raw[1] in (ord('B'), ord('U')) and raw[0] == ord('#'):
+        return _parse_data(raw)
+    if raw.startswith(b'#R'):
+        return _parse_range(raw)
+    return None
+
+
+def _parse_data(raw):
+    header = header_layout(raw)
+    if header is None or header == 'incomplete':
+        return None
+    payload_start, nbytes = header
+    payload_end = payload_start + nbytes
+    if len(raw) < payload_end:
+        return None
+    payload = raw[payload_start:payload_end]
+    lqi, doppler, timestamp = _parse_trailer(raw[payload_end:])
+    if raw[1] == ord('B'):
+        source = int(raw[2:5])
+        if source > 255:
+            return None
+        return Nm3Frame(
+            kind='broadcast',
+            source_address=source,
+            payload=payload,
+            lqi=lqi,
+            doppler=doppler,
+            timestamp_count=timestamp,
+        )
+    return Nm3Frame(
+        kind='unicast',
+        payload=payload,
+        lqi=lqi,
+        doppler=doppler,
+        timestamp_count=timestamp,
+    )
+
+
+def _parse_range(raw):
+    # #R<aaa>T<ticks>
+    if len(raw) < 6 or raw[5] != ord('T') or not _all_digits(raw, 2, 5):
+        return None
+    ticks = raw[6:]
+    if not ticks or not _all_digits(ticks, 0, len(ticks)):
+        return None
+    return Nm3Frame(
+        kind='range',
+        source_address=int(raw[2:5]),
+        payload=b'',
+        range_ticks=int(ticks),
+    )

@@ -5,52 +5,15 @@ are not: ``#B<aaa><nn><data>...`` / ``#U<nn><data>...`` carry ``nn`` payload
 bytes that may include CR/LF. The length field is consumed first, then the
 optional ASCII trailer (LQI / Doppler / timestamp) is read until CRLF.
 
-Kept free of ROS so it can be unit-tested directly.
+Kept free of ROS so it can be unit-tested directly. The ``#B`` / ``#U``
+header layout lives in ``nm3_frame.header_layout`` so the stream splitter
+and the frame parser share one length rule.
 """
+
+from succorfish_driver.nm3_frame import header_layout
 
 
 _PRINTABLE = frozenset(range(0x20, 0x7F))
-
-
-def _digits2(buf, offset):
-    """Return the two-digit ASCII length at ``offset``, or None."""
-    if offset + 2 > len(buf):
-        return None
-    a, b = buf[offset], buf[offset + 1]
-    if 0x30 <= a <= 0x39 and 0x30 <= b <= 0x39:
-        return (a - 0x30) * 10 + (b - 0x30)
-    return None
-
-
-def _nm3_data_header(buf):
-    """If ``buf`` starts as a length-prefixed NM3 data frame, return layout.
-
-    Returns ``(payload_start, nbytes)`` or ``None`` if this is not a data
-    header (or the header is still incomplete). ``None`` with a short buffer
-    that *might* still become a header is signalled by raising nothing —
-    callers distinguish "need more header bytes" vs "not a data frame".
-    """
-    if not buf:
-        return None
-    if buf[0] != 0x23:  # '#'
-        return None
-    if len(buf) < 2:
-        return 'incomplete'
-    if buf[1] == 0x42:  # 'B'  #B<aaa><nn>
-        if len(buf) < 7:
-            return 'incomplete'
-        if not (all(0x30 <= buf[i] <= 0x39 for i in range(2, 7))):
-            return None
-        n = _digits2(buf, 5)
-        return (7, n)
-    if buf[1] == 0x55:  # 'U'  #U<nn>
-        if len(buf) < 4:
-            return 'incomplete'
-        n = _digits2(buf, 2)
-        if n is None:
-            return None
-        return (4, n)
-    return None
 
 
 def payload_is_printable(frame, payload_start, nbytes):
@@ -89,7 +52,7 @@ class FrameAssembler:
         if not buf:
             return None
 
-        header = _nm3_data_header(buf)
+        header = header_layout(buf)
         if header == 'incomplete':
             return None
         if header is not None:
