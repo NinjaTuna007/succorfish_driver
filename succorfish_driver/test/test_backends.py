@@ -81,9 +81,18 @@ def test_teensy_refuses_config_with_the_firmware_reason():
     assert teensy_replies("$Y042X") == ["#E,Y,BAD_MODE,$Y042X"]
 
 
-def test_teensy_fake_answers_only_config():
+def test_teensy_fake_ignores_gps_and_telemetry():
     assert teensy_replies("$G59.0,18.0") == []
     assert teensy_replies("$K05hello") == []
+
+
+def test_fakes_echo_a_whole_broadcast_as_the_nm3_does():
+    for replies in (teensy_replies, lambda c: succorfish_replies(c, 100.0, 1500.0)):
+        assert replies("$B05He\nlo") == ["$B05"]
+        assert replies("$B02OK") == ["$B02"]
+        # Not the length the header says: the modem would still be waiting, or refuse it.
+        assert replies("$B05He") == []
+        assert replies("$B02OK\r\n") == []
 
 
 # --------------------------------------------------------------------------- #
@@ -102,6 +111,16 @@ def test_test_backend_teensy_config_ack():
     be = TestBackend(profile="teensy", read_timeout=0.1)
     be.write(b"$Y101R\r\n")
     assert be.read(be.in_waiting).decode().split() == ["#A101", "#Y,OK,101,R"]
+
+
+def test_test_backend_echoes_a_binary_broadcast_written_whole():
+    for profile in ("teensy", "succorfish"):
+        be = TestBackend(profile=profile, read_timeout=0.1)
+        be.write(b"$B05\r\x00\n\xff\n")
+        assert be.read(be.in_waiting) == b"$B05\r\n"
+        # A text $B through tx gets its terminator from the driver and is echoed too.
+        be.write(b"$B0459.1\r\n")
+        assert be.read(be.in_waiting) == b"$B04\r\n"
 
 
 def test_test_backend_drop_fault_suppresses_reply():

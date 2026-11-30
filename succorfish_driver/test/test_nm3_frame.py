@@ -3,6 +3,7 @@
 import pytest
 
 from succorfish_driver.nm3_frame import (
+    broadcast_echo,
     build_broadcast,
     build_unicast,
     header_layout,
@@ -76,3 +77,12 @@ def test_header_layout_matches_assembler_cases():
     assert header_layout(b'#BUSY') == 'incomplete'
     assert header_layout(b'#BUSY\r\n') is None
     assert header_layout(b'#R001T1234') is None
+
+
+def test_broadcast_echo_is_the_header_of_a_whole_broadcast():
+    assert broadcast_echo(b'$B05He\nlo') == '$B05'
+    assert broadcast_echo('$B02OK') == '$B02'
+    assert broadcast_echo(b'$B05He') is None        # still arriving
+    assert broadcast_echo(b'$B02OK\r\n') is None    # a terminator is not payload
+    assert broadcast_echo(b'#B00102OK') is None
+    assert broadcast_echo(b'$Bxx') is None

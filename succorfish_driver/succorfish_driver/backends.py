@@ -13,8 +13,9 @@ Two backends ship:
 * ``serial`` -- the real ``pyserial`` port (constructed in the node; this module
   only provides the fake).
 * ``test`` (a.k.a. ``dummy``) -- an in-memory pretend modem. No hardware: it
-  answers commands the way a modem would (``$P<id>`` -> ``#R<id>T<ticks>``;
-  with the teensy profile, ``$Y<id><mode>`` -> ``#A<id>`` then ``#Y,OK,...``),
+  answers commands the way a modem would (``$P<id>`` -> ``#R<id>T<ticks>``,
+  ``$B<nn><payload>`` -> ``$B<nn>``; with the teensy profile,
+  ``$Y<id><mode>`` -> ``#A<id>`` then ``#Y,OK,...``),
   with optional fault injection. Good for exercising the behavioural loops with
   zero dependencies.
 """
@@ -22,6 +23,8 @@ Two backends ship:
 import random
 import re
 import threading
+
+from succorfish_driver.nm3_frame import broadcast_echo
 
 
 # Succorfish two-way travel-time tick period (s); mirror of
@@ -113,8 +116,12 @@ def succorfish_replies(command, range_m, sound_velocity):
     """Reply lines a Succorfish modem would emit for ``command`` (or ``[]``).
 
     Answers a ``$P<id>`` ping with ``#R<id>T<ticks>`` where ``ticks`` encodes
-    ``range_m`` via the modem tick period, so the client recovers ``range_m``.
+    ``range_m`` via the modem tick period, so the client recovers ``range_m``,
+    and a ``$B<nn><payload>`` broadcast with ``$B<nn>``.
     """
+    echo = broadcast_echo(command)
+    if echo is not None:
+        return [echo]
     command = command.strip()
     if command.startswith("$P") and len(command) >= 5:
         modem_id = command[2:5]
@@ -145,9 +152,13 @@ def teensy_replies(command):
     answered as the board answers it: ``#A<id>`` from the modem, then
     ``#Y,OK,<id>,<W|R>`` or ``#Y,OK,<id>,T,<listen>,<period>``. A config the
     board refuses gets ``#E,Y,<reason>,<command>`` with the firmware's reason.
-    The OWTT nodes gate startup on ``#Y,OK`` and retry on ``#E,Y``. Anything
-    that is not a ``$Y`` gets no reply from this fake.
+    The OWTT nodes gate startup on ``#Y,OK`` and retry on ``#E,Y``. A
+    ``$B<nn><payload>`` broadcast gets the modem's ``$B<nn>``. Anything else
+    gets no reply from this fake.
     """
+    echo = broadcast_echo(command)
+    if echo is not None:
+        return [echo]
     line = command.strip()
     if not line.startswith("$Y"):
         return []
@@ -210,18 +221,27 @@ class TestBackend:
         self._chan.close()
 
     def write(self, data):
+        # tx_bytes writes a binary $B<nn><payload> whole, with no terminator
+        # (the payload may hold CR/LF), so it is answered as one command.
+        whole = bytes(data).decode("latin-1")
+        if not self._partial and broadcast_echo(whole) is not None:
+            self._answer(whole)
+            return len(data)
         text = self._partial + data.decode(self._encoding, "replace")
         lines, self._partial = split_lines(text)
         for line in lines:
-            for reply in self._replies(line):
-                reply = self._maybe_fault(reply)
-                if reply is None:
-                    continue
-                self._chan.feed(
-                    (reply + self._terminator).encode(self._encoding, "replace"))
+            self._answer(line)
         return len(data)
 
     # ----- internals -----
+    def _answer(self, command):
+        for reply in self._replies(command):
+            reply = self._maybe_fault(reply)
+            if reply is None:
+                continue
+            self._chan.feed(
+                (reply + self._terminator).encode(self._encoding, "replace"))
+
     def _replies(self, line):
         if self._profile == "teensy":
             return teensy_replies(line)

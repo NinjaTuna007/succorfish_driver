@@ -41,9 +41,9 @@ codecs stay client-side.
 
 The serial link itself is pluggable: the `backend` parameter swaps the real port
 for an in-memory pretend modem without the client nodes noticing (see
-[Backends](#backends-where-the-bytes-come-from)). The `test` backend is
-line-oriented (it decodes TX as text); use the `serial` backend for a binary
-payload. In the SMaRC Unity sim no driver runs: each vehicle's
+[Backends](#backends-where-the-bytes-come-from)). The `test` backend reads TX
+as text lines, apart from a whole `$B<nn><payload>` written in one go, which it
+echoes like the modem. In the SMaRC Unity sim no driver runs: each vehicle's
 `SuccorfishModem_PubSub` serves this same ROS interface itself.
 
 ## ROS interface
@@ -161,6 +161,8 @@ driver — the client nodes never notice.
 
 Answers per the active `profile`, deterministically and with no port:
 
+- both: a `$B<nn><payload>` broadcast → `$B<nn>`, the NM3's answer when it
+  takes the frame.
 - `succorfish`: `$P<id>` → `#R<id>T<ticks>`, where `ticks` encodes
   `test.range_m` via the modem tick period (so the client recovers that range).
 - `teensy`: a `$Y` config is answered as the board answers it: `#A<id>` then

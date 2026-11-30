@@ -83,6 +83,22 @@ def build_broadcast(payload):
     return length_prefixed(b'$B', payload)
 
 
+def broadcast_echo(command: bytes | str) -> str | None:
+    """What the NM3 answers when it takes ``command``: ``$B<nn>``, or None.
+
+    ``command`` must be a whole ``$B<nn><payload>``, exactly ``nn`` payload
+    bytes and no terminator (the payload may be binary). A busy modem answers
+    nothing; a Teensy in T or R mode passes the answer through.
+    """
+    raw = _as_bytes(command)
+    if not raw.startswith(b'$B'):
+        return None
+    nbytes = _digits2(raw, 2)
+    if nbytes is None or len(raw) != 4 + nbytes:
+        return None
+    return raw[:4].decode('ascii')
+
+
 def build_unicast(address, payload):
     """``$U<aaa><nn><payload>``. ``address`` is the destination modem id."""
     addr = int(address)
