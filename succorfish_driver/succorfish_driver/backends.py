@@ -8,24 +8,15 @@ separate concern. A backend is any object that quacks like the slice of
 service matching, status latching and shutdown replay all stay unchanged
 regardless of the source.
 
-Three backends ship:
+Two backends ship:
 
 * ``serial`` -- the real ``pyserial`` port (constructed in the node; this module
-  only provides the two fakes).
+  only provides the fake).
 * ``test`` (a.k.a. ``dummy``) -- an in-memory pretend modem. No hardware: it
-  answers commands the way a modem would (``$P<id>`` -> ``#R<id>T<ticks>``,
-  ``$Y<id><mode>`` -> ``#A<id>``), with optional fault injection. Good for
-  exercising the behavioural loops with zero dependencies.
-* ``unity`` -- a bridge to the smarcUnity acoustic ``Transceiver`` asset, which
-  speaks ``smarc_msgs/StringStamped`` (opaque payload + ground-truth time of
-  flight). This backend translates between that generic medium and the modem
-  line dialect our client nodes expect, so the Unity asset stays generic and the
-  firmware-specific knowledge lives here on the ROS side.
-
-The ``unity`` backend keeps the Unity payload convention Luc used: the
-``StringStamped.data`` field carries ``"<sender_modem_id>;<payload>"`` (physical
-broadcast has no addressing, so the sender id rides along in the payload), and
-range is recovered from ``time_received - time_sent`` rather than tick counting.
+  answers commands the way a modem would (``$P<id>`` -> ``#R<id>T<ticks>``;
+  with the teensy profile, ``$Y<id><mode>`` -> ``#A<id>`` then ``#Y,OK,...``),
+  with optional fault injection. Good for exercising the behavioural loops with
+  zero dependencies.
 """
 
 import random
@@ -51,25 +42,6 @@ def split_lines(text):
     parts = _LINE_SPLIT.split(text)
     remainder = parts.pop()
     return parts, remainder
-
-
-def normalize_modem_id(value, width=3, default="001"):
-    """Coerce a modem id into a canonical zero-padded string (e.g. ``'007'``).
-
-    ``ros2 run``/``ros2 launch`` turn a numeric-looking value such as ``007``
-    into the int ``7`` (or float), even when the parameter is declared as a
-    string. This accepts ``str``/``int``/``float`` and returns the canonical
-    ``width``-digit id, restoring any leading zero the numeric coercion dropped.
-    Non-numeric values pass through unchanged.
-    """
-    if value is None or isinstance(value, bool):
-        value = default
-    if isinstance(value, float):
-        value = int(round(value))
-    s = str(value).strip()
-    if s.endswith(".0") and s[:-2].isdigit():
-        s = s[:-2]
-    return s.zfill(width) if s.isdigit() else s
 
 
 def _garble(line, rng):
@@ -151,16 +123,51 @@ def succorfish_replies(command, range_m, sound_velocity):
     return []
 
 
+# owtt_teensy owtt_radio.cpp handle_config_command limits: an address is three digits up to 255,
+# a period 1..3600 epochs with an optional trailing s.
+_MAX_MODEM_ADDRESS = 255
+_MAX_PERIOD_EPOCHS = 3600
+_PERIOD = re.compile(r"^(\d+)[sS]?$")
+
+
+def _address(text):
+    """The three-digit modem address at the start of ``text``, or None."""
+    # ASCII digits only: str.isdigit() also accepts e.g. superscripts, which int() rejects.
+    if not re.fullmatch(r"[0-9]{3}", text[:3]) or int(text[:3]) > _MAX_MODEM_ADDRESS:
+        return None
+    return text[:3]
+
+
 def teensy_replies(command):
     """Reply lines a Teensy OWTT front-end would emit for ``command`` (or ``[]``).
 
-    Acknowledges a ``$Y<id><mode>`` config command with ``#A<id>`` (the line the
-    OWTT nodes gate startup on).
+    A ``$Y<own_id><mode><args>`` config is checked in the firmware's order and
+    answered as the board answers it: ``#A<id>`` from the modem, then
+    ``#Y,OK,<id>,<W|R>`` or ``#Y,OK,<id>,T,<listen>,<period>``. A config the
+    board refuses gets ``#E,Y,<reason>,<command>`` with the firmware's reason.
+    The OWTT nodes gate startup on ``#Y,OK`` and retry on ``#E,Y``. Anything
+    that is not a ``$Y`` gets no reply from this fake.
     """
-    command = command.strip()
-    if command.startswith("$Y") and len(command) >= 6:
-        return [f"#A{command[2:5]}"]
-    return []
+    line = command.strip()
+    if not line.startswith("$Y"):
+        return []
+    own = _address(line[2:])
+    if own is None:
+        return [f"#E,Y,BAD_OWN_ID,{line}"]
+    mode, args = line[5:6].upper(), line[6:]
+    if mode == "W" or mode == "R":
+        if args:
+            return [f"#E,Y,{'BAD_EXTRA' if mode == 'W' else 'BAD_ARGS'},{line}"]
+        return [f"#A{own}", f"#Y,OK,{own},{mode}"]
+    if mode == "T":
+        listen = _address(args)
+        if listen is None:
+            return [f"#E,Y,BAD_LISTEN_ID,{line}"]
+        period = _PERIOD.match(args[3:])
+        if period is None or not 1 <= int(period[1]) <= _MAX_PERIOD_EPOCHS:
+            return [f"#E,Y,BAD_PERIOD,{line}"]
+        return [f"#A{own}", f"#Y,OK,{own},T,{listen},{int(period[1])}"]
+    return [f"#E,Y,BAD_MODE,{line}"]
 
 
 # --------------------------------------------------------------------------- #
@@ -232,180 +239,3 @@ class TestBackend:
                     f"[test backend] garbled reply {reply!r} -> {garbled!r}")
             return garbled
         return reply
-
-
-# --------------------------------------------------------------------------- #
-# Unity bridge: modem dialect <-> StringStamped + time-of-flight              #
-# --------------------------------------------------------------------------- #
-
-def unity_tx_payload(line):
-    """Extract the over-the-water payload from an outbound modem command.
-
-    Returns the opaque payload to broadcast through the Unity transceiver, or
-    ``None`` if the command never reaches the water (Teensy-local config) or is
-    not modelled by the one-way acoustic medium.
-    """
-    line = line.strip()
-    if not line:
-        return None
-    if line.startswith("$Y"):
-        # Teensy-local configuration (mode/address) -- never transmitted.
-        return None
-    if line.startswith("$P"):
-        # Two-way ranging ping: a hardware round-trip concept with no analogue in
-        # the one-way broadcast medium. The OWTT/TWTT broadcast loops are what the
-        # sim models. Caller logs this.
-        return None
-    if line.startswith("$B") and len(line) >= 4:
-        try:
-            n = int(line[2:4])
-            return line[4:4 + n]
-        except ValueError:
-            return line[2:]
-    if line.startswith("$K"):
-        # Telemetry update: Teensy stores $K bytes as-is.
-        rest = line[2:]
-        if len(rest) >= 2:
-            try:
-                n = int(rest[:2])
-                return rest[2:2 + n]
-            except ValueError:
-                pass
-        return rest
-    if line.startswith("$G"):
-        # GPS update -> position broadcast payload (lat,lon).
-        return line[2:]
-    return line
-
-
-def unity_rx_frames(data, tof_s, profile="succorfish", offset_us=0.0,
-                    id_width=3, emit_delta=None):
-    """Synthesize the modem line(s) a received Unity packet would produce.
-
-    ``data`` is the ``StringStamped`` payload (``"<sender_id>;<payload>"`` by
-    convention); ``tof_s`` is the ground-truth time of flight. Returns a list of
-    modem lines: a ``#B<id><nn><payload>`` broadcast and, for OWTT, the paired
-    ``#I<delta_us>`` timing line that lets a follower compute range.
-    """
-    if emit_delta is None:
-        emit_delta = profile == "teensy"
-    if ";" in data:
-        sender_id, payload = data.split(";", 1)
-    else:
-        sender_id, payload = data, ""
-    sid = str(sender_id).strip().zfill(id_width)[-id_width:]
-    frames = [f"#B{sid}{len(payload):02d}{payload}"]
-    if emit_delta:
-        delta_us = max(tof_s, 0.0) * 1e6 + offset_us
-        frames.append(f"#I{delta_us:.0f}")
-    return frames
-
-
-class UnityBackend:
-    """Bridge the smarcUnity acoustic Transceiver to the modem line dialect.
-
-    Publishes outbound payloads as ``StringStamped`` on ``write_topic`` and turns
-    inbound ``StringStamped`` (payload + time of flight) on ``read_topic`` into
-    the ``#B``/``#I`` modem lines the client nodes parse.
-    """
-
-    def __init__(self, node, profile="succorfish", encoding="utf-8",
-                 read_timeout=1.0, write_topic="acoustic/write",
-                 read_topic="acoustic/read", own_modem_id="001",
-                 offset_us=0.0, emit_delta=None, id_width=3, terminator="\r\n"):
-        from smarc_msgs.msg import StringStamped  # lazy: only needed for unity
-        self._StringStamped = StringStamped
-        self._node = node
-        self._chan = ByteChannel(read_timeout)
-        self._encoding = encoding
-        self._terminator = terminator
-        self._partial = ""
-        self._profile = profile
-        self._own_id = str(own_modem_id)
-        self._offset_us = float(offset_us)
-        self._id_width = id_width
-        self._emit_delta = (profile == "teensy") if emit_delta is None else emit_delta
-        self._log = node.get_logger()
-        self._warned_ping = False
-        self._pub = node.create_publisher(StringStamped, write_topic, 10)
-        self._sub = node.create_subscription(
-            StringStamped, read_topic, self._on_acoustic, 10)
-
-    # ----- pyserial-like interface -----
-    @property
-    def in_waiting(self):
-        return self._chan.in_waiting
-
-    def read(self, size=1):
-        return self._chan.read(size)
-
-    @property
-    def is_open(self):
-        return self._chan.is_open
-
-    def close(self):
-        self._chan.close()
-        try:
-            self._node.destroy_publisher(self._pub)
-            self._node.destroy_subscription(self._sub)
-        except Exception:
-            pass
-
-    def write(self, data):
-        text = self._partial + data.decode(self._encoding, "replace")
-        lines, self._partial = split_lines(text)
-        for line in lines:
-            # Local Teensy control plane (e.g. $Y config -> #A ack) is answered
-            # by the front-end itself and never goes on the water. We emulate it
-            # locally; without it a transmitter-mode node never sees its
-            # #A<id> confirmation and refuses to broadcast.
-            for reply in self._local_replies(line):
-                self._chan.feed(
-                    (reply + self._terminator).encode(self._encoding, "replace"))
-            if line.strip().startswith("$P") and not self._warned_ping:
-                self._warned_ping = True
-                self._log.warn(
-                    "Two-way $P ranging is not modelled by the unity bridge "
-                    "(it has no analogue in the one-way acoustic medium); use "
-                    "the broadcast/OWTT loops for sim ranging.")
-            payload = unity_tx_payload(line)
-            if payload is None:
-                continue
-            msg = self._StringStamped()
-            msg.data = f"{self._own_id};{payload}"
-            now = self._node.get_clock().now().to_msg()
-            msg.time_sent = now
-            msg.time_received = now
-            self._pub.publish(msg)
-        return len(data)
-
-    def _local_replies(self, line):
-        """Lines the front-end would answer locally (not over the water)."""
-        if self._profile == "teensy":
-            return teensy_replies(line)
-        return []
-
-    def _on_acoustic(self, msg):
-        # Unity's AcousticReceiver_Pub republishes its last message at a fixed
-        # rate even when nothing was actually received; that idle message has
-        # empty data and zero-valued timestamps. Drop it so we don't fabricate
-        # phantom receptions (and spurious #I0 deltas) out of silence.
-        if not msg.data:
-            return
-        ts = msg.time_sent.sec + msg.time_sent.nanosec
-        tr = msg.time_received.sec + msg.time_received.nanosec
-        if ts == 0 and tr == 0:
-            return
-        tof_s = self._tof_seconds(msg)
-        frames = unity_rx_frames(
-            msg.data, tof_s, profile=self._profile, offset_us=self._offset_us,
-            id_width=self._id_width, emit_delta=self._emit_delta)
-        for frame in frames:
-            self._chan.feed(
-                (frame + self._terminator).encode(self._encoding, "replace"))
-
-    @staticmethod
-    def _tof_seconds(msg):
-        ts = msg.time_sent.sec + msg.time_sent.nanosec * 1e-9
-        tr = msg.time_received.sec + msg.time_received.nanosec * 1e-9
-        return tr - ts

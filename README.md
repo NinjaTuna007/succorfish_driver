@@ -40,10 +40,11 @@ interior newline; everything else is still newline-delimited. Application
 codecs stay client-side.
 
 The serial link itself is pluggable: the `backend` parameter swaps the real port
-for an in-memory pretend modem or a smarcUnity bridge without the client nodes
-noticing (see [Backends](#backends-where-the-bytes-come-from)). The `test` and
-`unity` backends remain line-oriented (they decode TX as text); use the `serial`
-backend for a binary payload.
+for an in-memory pretend modem without the client nodes noticing (see
+[Backends](#backends-where-the-bytes-come-from)). The `test` backend is
+line-oriented (it decodes TX as text); use the `serial` backend for a binary
+payload. In the SMaRC Unity sim no driver runs: each vehicle's
+`SuccorfishModem_PubSub` serves this same ROS interface itself.
 
 ## ROS interface
 
@@ -117,6 +118,9 @@ string[] lines                 # all lines received during the wait
 string   message               # status / error detail
 ```
 
+An `expect_regex` that does not compile is refused before anything is written:
+`success` is false and `message` starts with `bad expect_regex`.
+
 ## Hardware profiles (the two configs)
 
 Two bundled config files, one per hardware stack:
@@ -148,7 +152,6 @@ matter which one is active:
 |-----------|-----------------|------------|
 | `serial` (default) | yes | The real `pyserial` port (a Succorfish modem or Teensy). |
 | `test` (alias `dummy`) | no | An in-memory **pretend modem** that answers commands the way the firmware would. |
-| `unity` | no (needs `smarc_msgs`) | A bridge to the **smarcUnity** acoustic `Transceiver` asset (`StringStamped` + time-of-flight). |
 
 This is what lets you swap the Succorfish for anything that speaks the same
 language (a different physical modem, a simulator, a stub) by changing only the
@@ -160,37 +163,16 @@ Answers per the active `profile`, deterministically and with no port:
 
 - `succorfish`: `$P<id>` → `#R<id>T<ticks>`, where `ticks` encodes
   `test.range_m` via the modem tick period (so the client recovers that range).
-- `teensy`: `$Y<id><mode>` → `#A<id>` (the config ack the OWTT nodes gate on).
+- `teensy`: a `$Y` config is answered as the board answers it: `#A<id>` then
+  `#Y,OK,<id>,<mode>` (`#Y,OK,<id>,T,<listen>,<period>` for a transmitter), or
+  `#E,Y,<reason>,<command>` with the firmware's reason (`BAD_OWN_ID`,
+  `BAD_MODE`, `BAD_EXTRA`, `BAD_ARGS`, `BAD_LISTEN_ID`, `BAD_PERIOD`). The OWTT
+  nodes gate on `#Y,OK` and retry on `#E,Y`.
 
 Optional fault injection stress-tests client robustness: `test.fault.drop_prob`
 drops replies, `test.fault.garble_prob` corrupts them (both logged). Knobs:
 `test.range_m`, `test.sound_velocity`, `test.fault.drop_prob`,
 `test.fault.garble_prob`.
-
-### `unity` backend — smarcUnity acoustic bridge
-
-The Unity `Transceiver` is intentionally generic: it broadcasts an opaque string
-payload and reports ground-truth time-of-flight via `smarc_msgs/StringStamped`
-(`data`, `time_sent`, `time_received`). Rather than teach Unity the modem
-protocol, this backend keeps the firmware-specific knowledge on the ROS side and
-translates both ways:
-
-- **TX** (client → water): the outbound command's payload is extracted
-  (`$B<nn><data>` → `data`, `$K<nn><payload>` → payload as-is, `$G<lat>,<lon>` → position;
-  `$Y` config and `$P` two-way pings are not transmitted) and published as
-  `StringStamped.data = "<own_modem_id>;<payload>"` on `unity.write_topic`.
-- **RX** (water → client): an incoming `StringStamped` becomes the modem lines a
-  client expects — `#B<sender_id><nn><payload>` plus, for the OWTT (`teensy`)
-  profile, a paired `#I<delta_us>` timing line with `delta = (time_received -
-  time_sent) + unity.offset_us`, which is exactly what a follower needs to derive
-  range.
-
-Knobs: `unity.write_topic` (default `acoustic/write`), `unity.read_topic`
-(default `acoustic/read`), `unity.own_modem_id`, `unity.offset_us`,
-`unity.id_width`. The Unity payload convention (`"<id>;<payload>"` + ToF) matches
-the existing TUPER sim assets, so the asset stays unmodified. Two-way `$P`
-ranging has no analogue in the one-way acoustic medium and is not modelled — use
-the broadcast/OWTT loops for ranging in sim.
 
 ## Run
 
@@ -209,10 +191,6 @@ ros2 launch succorfish_driver succorfish_driver.launch config_file:=/abs/path/to
 
 # No hardware: in-memory pretend modem
 ros2 launch succorfish_driver succorfish_driver.launch backend:=test
-
-# Bridge the smarcUnity acoustic transceiver (per-robot namespace + modem id)
-ros2 launch succorfish_driver succorfish_driver.launch \
-    profile:=teensy backend:=unity namespace:=lolo unity_own_modem_id:=101
 
 # Or run the node directly
 ros2 run succorfish_driver succorfish_driver_node --ros-args \
@@ -241,9 +219,9 @@ python3 -m pytest test/ -q
 covers length-prefixed `#B`/`#U` (including an interior LF). The pty-based
 `test/test_driver_integration.py` exercises RX/TX/SendCommand, the byte topics,
 and the on-exit shutdown-command write over a virtual serial port. `test/test_backends.py`
-unit-tests the `test`/`unity` backend logic (no ROS), and
-`test/test_backend_modes.py` runs the `test` and `unity` backends end-to-end over
-a real rclpy graph (no hardware).
+unit-tests the `test` backend logic (no ROS), and
+`test/test_backend_modes.py` runs the `test` backend end-to-end over a real
+rclpy graph (no hardware).
 
 ## Using it from other nodes
 

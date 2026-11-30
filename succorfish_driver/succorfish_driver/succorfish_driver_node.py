@@ -26,6 +26,7 @@ the wire while ``SendCommand`` is still waiting for a reply. Optional
 ``min_tx_gap_s`` spaces successive writes.
 """
 
+import re
 import signal
 import threading
 import time
@@ -37,7 +38,6 @@ from rclpy.callback_groups import ReentrantCallbackGroup
 from rclpy.executors import ExternalShutdownException, MultiThreadedExecutor
 from rclpy.node import Node
 from rclpy.signals import SignalHandlerOptions
-from rcl_interfaces.msg import ParameterDescriptor
 from rclpy.qos import QoSDurabilityPolicy, QoSProfile
 from std_msgs.msg import Bool, String
 
@@ -67,24 +67,13 @@ class SuccorfishDriver(Node):
         self.declare_parameter("profile", "succorfish")
 
         # Where the bytes come from. 'serial' (default) is the real port;
-        # 'test'/'dummy' is an in-memory pretend modem; 'unity' bridges the
-        # smarcUnity acoustic transceiver. See backends.py.
+        # 'test'/'dummy' is an in-memory pretend modem. See backends.py.
         self.declare_parameter("backend", "serial")
         # 'test' backend knobs.
         self.declare_parameter("test.range_m", 100.0)
         self.declare_parameter("test.sound_velocity", 1500.0)
         self.declare_parameter("test.fault.drop_prob", 0.0)
         self.declare_parameter("test.fault.garble_prob", 0.0)
-        # 'unity' backend knobs.
-        self.declare_parameter("unity.write_topic", "acoustic/write")
-        self.declare_parameter("unity.read_topic", "acoustic/read")
-        # Dynamic typing: a numeric-looking id like 007 is parsed as an int by
-        # ros2 run/launch, so accept any type and normalize it below.
-        self.declare_parameter(
-            "unity.own_modem_id", "001",
-            ParameterDescriptor(dynamic_typing=True))
-        self.declare_parameter("unity.offset_us", 0.0)
-        self.declare_parameter("unity.id_width", 3)
 
         gp = self.get_parameter
         self.port = gp("serial.port").get_parameter_value().string_value
@@ -145,8 +134,6 @@ class SuccorfishDriver(Node):
             source = f"{self.port} @ {self.baudrate} baud"
         elif self.backend in ("test", "dummy"):
             source = "in-memory test modem"
-        elif self.backend == "unity":
-            source = "smarcUnity acoustic transceiver"
         else:
             source = f"backend '{self.backend}'"
         self.get_logger().info(
@@ -194,25 +181,8 @@ class SuccorfishDriver(Node):
                 drop_prob=gp("test.fault.drop_prob").get_parameter_value().double_value,
                 garble_prob=gp("test.fault.garble_prob").get_parameter_value().double_value,
                 logger=self.get_logger())
-        if self.backend == "unity":
-            from succorfish_driver.backends import UnityBackend, normalize_modem_id
-            gp = self.get_parameter
-            id_width = gp("unity.id_width").get_parameter_value().integer_value
-            own_id = normalize_modem_id(
-                gp("unity.own_modem_id").value, width=id_width)
-            return UnityBackend(
-                self,
-                profile=self.profile,
-                encoding=self.encoding,
-                read_timeout=self.serial_timeout,
-                terminator=self.command_terminator,
-                write_topic=gp("unity.write_topic").get_parameter_value().string_value,
-                read_topic=gp("unity.read_topic").get_parameter_value().string_value,
-                own_modem_id=own_id,
-                offset_us=gp("unity.offset_us").get_parameter_value().double_value,
-                id_width=id_width)
         self.get_logger().error(
-            f"Unknown backend '{self.backend}'; valid: serial, test, unity.")
+            f"Unknown backend '{self.backend}'; valid: serial, test.")
         return None
 
     def _connect(self):
@@ -402,6 +372,18 @@ class SuccorfishDriver(Node):
             self._leave_tx()
 
     def _send_command_locked(self, request, response):
+        # A pattern that cannot compile is the caller's error: refuse it before
+        # anything is written, so the modem never acts on a command nobody can
+        # wait for.
+        expected = None
+        if request.expect_regex:
+            try:
+                expected = re.compile(request.expect_regex)
+            except re.error as exc:
+                response.success = False
+                response.message = f"bad expect_regex: {exc}"
+                return response
+
         with self._cond:
             start_seq = self._seq
 
@@ -411,7 +393,7 @@ class SuccorfishDriver(Node):
             response.message = err
             return response
 
-        wants_reply = bool(request.expect_regex) or request.timeout > 0.0
+        wants_reply = expected is not None or request.timeout > 0.0
         if not wants_reply:
             response.success = True
             response.message = "written"
@@ -428,15 +410,15 @@ class SuccorfishDriver(Node):
                     if seq > seen_seq:
                         collected.append(line)
                         seen_seq = seq
-                if request.expect_regex:
-                    matched = first_match(collected, request.expect_regex)
+                if expected is not None:
+                    matched = first_match(collected, expected)
                 remaining = deadline - time.monotonic()
                 if matched is not None or remaining <= 0.0:
                     break
                 self._cond.wait(timeout=remaining)
 
         response.lines = collected
-        if request.expect_regex:
+        if expected is not None:
             response.success = matched is not None
             response.matched_line = matched or ""
             response.message = "matched" if matched else "timeout: no matching reply"
