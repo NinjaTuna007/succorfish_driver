@@ -24,6 +24,11 @@ A single background thread does all reading so the serial port has exactly one
 owner. Outbound commands share one TX session so a topic write cannot land on
 the wire while ``SendCommand`` is still waiting for a reply. Optional
 ``min_tx_gap_s`` spaces successive writes.
+
+The node is one module past 300 lines because the port, the reader thread,
+the TX session and the ``SendCommand`` wait share state only this class
+touches; the framing (``frame_assembler``, ``nm3_frame``) and the pretend
+modem (``backends``) are their own modules.
 """
 
 import os
