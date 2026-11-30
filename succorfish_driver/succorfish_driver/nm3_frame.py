@@ -12,7 +12,7 @@ stay with the caller. This module only cuts the header.
 from dataclasses import dataclass
 
 
-def _as_bytes(data):
+def _as_bytes(data: bytes | bytearray | memoryview | str) -> bytes:
     if isinstance(data, (bytes, bytearray, memoryview)):
         return bytes(data)
     if isinstance(data, str):
@@ -21,7 +21,7 @@ def _as_bytes(data):
     raise TypeError(f'expected bytes or str, got {type(data)!r}')
 
 
-def _digits2(buf, offset):
+def _digits2(buf: bytes, offset: int) -> int | None:
     """Two-digit ASCII integer at ``offset``, or None."""
     if offset + 2 > len(buf):
         return None
@@ -31,11 +31,11 @@ def _digits2(buf, offset):
     return None
 
 
-def _all_digits(buf, start, end):
+def _all_digits(buf: bytes, start: int, end: int) -> bool:
     return all(0x30 <= buf[i] <= 0x39 for i in range(start, end))
 
 
-def header_layout(buf):
+def header_layout(buf: bytes | bytearray) -> tuple[int, int] | str | None:
     """Length-prefixed ``#B`` / ``#U`` layout, for the UART assembler.
 
     Returns ``(payload_start, nbytes)``, ``'incomplete'`` when the header is
@@ -63,7 +63,7 @@ def header_layout(buf):
     return None
 
 
-def length_prefixed(prefix, payload):
+def length_prefixed(prefix: bytes | str, payload: bytes | str) -> bytes:
     """``prefix`` plus a two-digit byte count plus ``payload``.
 
     ``prefix`` is ASCII (``b'$B'``, ``b'$K'``, …). ``payload`` is ``bytes`` or
@@ -78,7 +78,7 @@ def length_prefixed(prefix, payload):
     return prefix + f'{len(raw):02d}'.encode('ascii') + raw
 
 
-def build_broadcast(payload):
+def build_broadcast(payload: bytes | str) -> bytes:
     """``$B<nn><payload>``."""
     return length_prefixed(b'$B', payload)
 
@@ -99,7 +99,7 @@ def broadcast_echo(command: bytes | str) -> str | None:
     return raw[:4].decode('ascii')
 
 
-def build_unicast(address, payload):
+def build_unicast(address: int | str, payload: bytes | str) -> bytes:
     """``$U<aaa><nn><payload>``. ``address`` is the destination modem id."""
     addr = int(address)
     if addr < 0 or addr > 255:
@@ -110,7 +110,7 @@ def build_unicast(address, payload):
     return b'$U' + f'{addr:03d}'.encode('ascii') + f'{len(raw):02d}'.encode('ascii') + raw
 
 
-def _parse_trailer(trailer):
+def _parse_trailer(trailer: bytes) -> tuple[int | None, int | None, int | None]:
     """``Q<ll>``, ``D<±ddd>``, ``T<digits>`` in any order, then stop."""
     lqi = doppler = timestamp = None
     i = 0
@@ -151,19 +151,19 @@ class Nm3Frame:
 
     kind: str
     payload: bytes
-    source_address: int = None
-    lqi: int = None
-    doppler: int = None
-    timestamp_count: int = None
-    range_ticks: int = None
+    source_address: int | None = None
+    lqi: int | None = None
+    doppler: int | None = None
+    timestamp_count: int | None = None
+    range_ticks: int | None = None
 
     @property
-    def source_id(self):
+    def source_id(self) -> str | None:
         if self.source_address is None:
             return None
         return f'{self.source_address:03d}'
 
-    def payload_text(self):
+    def payload_text(self) -> str | None:
         """ASCII payload, or None when the bytes are not ASCII."""
         try:
             return self.payload.decode('ascii')
@@ -171,7 +171,7 @@ class Nm3Frame:
             return None
 
 
-def parse(frame):
+def parse(frame: bytes | str) -> Nm3Frame | None:
     """Parse one complete frame (CRLF already removed).
 
     Accepts ``#B``, ``#U``, and ``#R``. Returns ``None`` when the bytes are
@@ -185,7 +185,7 @@ def parse(frame):
     return None
 
 
-def _parse_data(raw):
+def _parse_data(raw: bytes) -> Nm3Frame | None:
     header = header_layout(raw)
     if header is None or header == 'incomplete':
         return None
@@ -216,7 +216,7 @@ def _parse_data(raw):
     )
 
 
-def _parse_range(raw):
+def _parse_range(raw: bytes) -> Nm3Frame | None:
     # #R<aaa>T<ticks>
     if len(raw) < 6 or raw[5] != ord('T') or not _all_digits(raw, 2, 5):
         return None

@@ -15,6 +15,7 @@ from rclpy.parameter import Parameter  # noqa: E402
 
 from succorfish_msgs.msg import SerialLine, Topics  # noqa: E402
 from succorfish_msgs.srv import SendCommand  # noqa: E402
+import succorfish_driver.succorfish_driver_node as driver_module  # noqa: E402
 from succorfish_driver.succorfish_driver_node import SuccorfishDriver  # noqa: E402
 
 
@@ -141,3 +142,38 @@ def test_bad_regex_is_refused_before_anything_is_written():
         cexec.shutdown()
         client.destroy_node()
         _teardown(node, executor)
+
+
+# --------------------------------------------------------------------------- #
+# Startup and port choice                                                     #
+# --------------------------------------------------------------------------- #
+
+def test_unknown_backend_stops_the_node_at_startup():
+    rclpy.init()
+    try:
+        with pytest.raises(ValueError, match="unknown backend 'unity'"):
+            SuccorfishDriver(parameter_overrides=[Parameter("backend", value="unity")])
+    finally:
+        rclpy.shutdown()
+
+
+def test_a_missing_pinned_port_is_waited_for_not_replaced(tmp_path, monkeypatch):
+    """The profile's ports exist but must not be opened while the pinned one is missing."""
+    opened = []
+    monkeypatch.setattr(driver_module.serial, "Serial", lambda port, *a, **k: opened.append(port))
+    rclpy.init()
+    node = SuccorfishDriver(parameter_overrides=[
+        Parameter("serial.port_override", value=str(tmp_path / "usb-Teensy_gone")),
+        Parameter("serial.port", value="/dev/null"),
+        Parameter("serial.port_fallback", value="/dev/null"),
+        Parameter("reconnect_delay_s", value=0.05),
+    ])
+    try:
+        # The reader thread has retried several times by now.
+        time.sleep(0.5)
+        assert opened == []
+        assert node._connected is False
+    finally:
+        node.shutdown()
+        node.destroy_node()
+        rclpy.shutdown()

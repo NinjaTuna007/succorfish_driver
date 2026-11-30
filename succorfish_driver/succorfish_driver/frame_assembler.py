@@ -10,13 +10,15 @@ header layout lives in ``nm3_frame.header_layout`` so the stream splitter
 and the frame parser share one length rule.
 """
 
+from collections.abc import Iterator
+
 from succorfish_driver.nm3_frame import header_layout
 
 
 _PRINTABLE = frozenset(range(0x20, 0x7F))
 
 
-def payload_is_printable(frame, payload_start, nbytes):
+def payload_is_printable(frame: bytes, payload_start: int, nbytes: int) -> bool:
     """True when the NM3 data payload is 7-bit printable ASCII."""
     chunk = frame[payload_start:payload_start + nbytes]
     return len(chunk) == nbytes and all(b in _PRINTABLE for b in chunk)
@@ -32,12 +34,12 @@ class FrameAssembler:
     do not see a split or mojibake line.
     """
 
-    def __init__(self, encoding="utf-8", errors="replace"):
+    def __init__(self, encoding: str = "utf-8", errors: str = "replace") -> None:
         self._buf = bytearray()
         self.encoding = encoding
         self.errors = errors
 
-    def feed(self, chunk):
+    def feed(self, chunk: bytes) -> Iterator[tuple[bytes, str | None]]:
         if not chunk:
             return
         self._buf.extend(chunk)
@@ -47,7 +49,7 @@ class FrameAssembler:
                 break
             yield frame
 
-    def _pop_frame(self):
+    def _pop_frame(self) -> tuple[bytes, str | None] | None:
         buf = self._buf
         if not buf:
             return None
@@ -89,5 +91,5 @@ class FrameAssembler:
         return raw, text
 
     @property
-    def pending(self):
+    def pending(self) -> bytes:
         return bytes(self._buf)

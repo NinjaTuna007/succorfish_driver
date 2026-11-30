@@ -133,7 +133,11 @@ Two bundled config files, one per hardware stack:
 Parameters: `serial.port`, `serial.port_fallback`, `serial.baudrate`,
 `serial.timeout`, `command_terminator`, `encoding`, `reconnect_delay_s`,
 `recent_lines_buffer`, `min_tx_gap_s`, `profile`, `backend`. The node
-reconnects automatically on link loss.
+reconnects automatically on link loss. A port given with `serial_port:=`
+(`serial.port_override`, e.g. a `/dev/serial/by-id/` link) is the only port the
+driver opens: while it is missing the driver waits for it and says so, and never
+falls back to the profile's ports, which may belong to another box. An unknown
+`backend` stops the node at startup.
 
 Outbound writes share one TX session: `SendCommand` holds it until the optional
 reply wait finishes, so a second node publishing on `succorfish/tx` cannot land
@@ -217,7 +221,7 @@ colcon test --packages-select succorfish_driver
 python3 -m pytest test/ -q
 ```
 
-`test/test_line_assembler.py` covers newline splitting; `test/test_frame_assembler.py`
+`test/test_first_match.py` covers the `SendCommand` reply match; `test/test_frame_assembler.py`
 covers length-prefixed `#B`/`#U` (including an interior LF). The pty-based
 `test/test_driver_integration.py` exercises RX/TX/SendCommand, the byte topics,
 and the on-exit shutdown-command write over a virtual serial port. `test/test_backends.py`

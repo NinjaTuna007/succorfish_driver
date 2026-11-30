@@ -4,7 +4,7 @@ The driver's value is its ROS contract (``rx``/``tx``/``connected``/
 ``send_command``/``shutdown_command``); *where the bytes come from* is a
 separate concern. A backend is any object that quacks like the slice of
 ``serial.Serial`` the driver uses -- ``in_waiting``, ``read(size)``,
-``write(bytes)``, ``close()`` -- so the driver's reader loop, line assembler,
+``write(bytes)``, ``close()`` -- so the driver's reader loop, frame assembler,
 service matching, status latching and shutdown replay all stay unchanged
 regardless of the source.
 
@@ -23,19 +23,25 @@ Two backends ship:
 import random
 import re
 import threading
+from typing import Protocol
 
 from succorfish_driver.nm3_frame import broadcast_echo
 
 
-# Succorfish two-way travel-time tick period (s); mirror of
-# ``serial_ping_pkg.common.ping_protocol.TICK_PERIOD_S``. Kept local so the
-# driver does not depend on the client package.
+# Succorfish two-way travel-time tick period (s): the modem counts #R ticks
+# at 32 kHz.
 TICK_PERIOD_S = 0.00003125
 
 _LINE_SPLIT = re.compile(r"\r\n|\n|\r")
 
 
-def split_lines(text):
+class _WarningLogger(Protocol):
+    """What the test backend logs faults to (an rclpy logger fits)."""
+
+    def warning(self, message: str) -> None: ...
+
+
+def split_lines(text: str) -> tuple[list[str], str]:
     """Split ``text`` into complete lines plus a trailing incomplete remainder.
 
     Returns ``(lines, remainder)``. ``remainder`` is whatever followed the last
@@ -47,7 +53,7 @@ def split_lines(text):
     return parts, remainder
 
 
-def _garble(line, rng):
+def _garble(line: str, rng: random.Random) -> str:
     """Corrupt one character of ``line`` to model a noisy/garbled reply."""
     if not line:
         return line
@@ -68,18 +74,18 @@ class ByteChannel:
     out via ``in_waiting``/``read`` exactly as it would a serial port.
     """
 
-    def __init__(self, read_timeout=1.0):
+    def __init__(self, read_timeout: float = 1.0) -> None:
         self._buf = bytearray()
         self._cv = threading.Condition()
         self._closed = False
         self._read_timeout = read_timeout
 
     @property
-    def in_waiting(self):
+    def in_waiting(self) -> int:
         with self._cv:
             return len(self._buf)
 
-    def read(self, size=1):
+    def read(self, size: int | None = 1) -> bytes:
         """Return up to ``size`` bytes, blocking briefly when the buffer is empty."""
         with self._cv:
             if not self._buf and not self._closed:
@@ -90,7 +96,7 @@ class ByteChannel:
             del self._buf[:size]
             return out
 
-    def feed(self, data):
+    def feed(self, data: bytes) -> None:
         """Push device->host bytes for the driver to read."""
         if not data:
             return
@@ -99,10 +105,10 @@ class ByteChannel:
             self._cv.notify_all()
 
     @property
-    def is_open(self):
+    def is_open(self) -> bool:
         return not self._closed
 
-    def close(self):
+    def close(self) -> None:
         with self._cv:
             self._closed = True
             self._cv.notify_all()
@@ -112,7 +118,7 @@ class ByteChannel:
 # Modem models (the 'test' backend's brain)                                   #
 # --------------------------------------------------------------------------- #
 
-def succorfish_replies(command, range_m, sound_velocity):
+def succorfish_replies(command: str, range_m: float, sound_velocity: float) -> list[str]:
     """Reply lines a Succorfish modem would emit for ``command`` (or ``[]``).
 
     Answers a ``$P<id>`` ping with ``#R<id>T<ticks>`` where ``ticks`` encodes
@@ -137,7 +143,7 @@ _MAX_PERIOD_EPOCHS = 3600
 _PERIOD = re.compile(r"^(\d+)[sS]?$")
 
 
-def _address(text):
+def _address(text: str) -> str | None:
     """The three-digit modem address at the start of ``text``, or None."""
     # ASCII digits only: str.isdigit() also accepts e.g. superscripts, which int() rejects.
     if not re.fullmatch(r"[0-9]{3}", text[:3]) or int(text[:3]) > _MAX_MODEM_ADDRESS:
@@ -145,7 +151,7 @@ def _address(text):
     return text[:3]
 
 
-def teensy_replies(command):
+def teensy_replies(command: str) -> list[str]:
     """Reply lines a Teensy OWTT front-end would emit for ``command`` (or ``[]``).
 
     A ``$Y<own_id><mode><args>`` config is checked in the firmware's order and
@@ -190,9 +196,17 @@ class TestBackend:
 
     __test__ = False  # not a pytest test class despite the 'Test' prefix
 
-    def __init__(self, profile="succorfish", terminator="\r\n", encoding="utf-8",
-                 read_timeout=1.0, range_m=100.0, sound_velocity=1500.0,
-                 drop_prob=0.0, garble_prob=0.0, logger=None, rng=None):
+    def __init__(self,
+                 profile: str = "succorfish",
+                 terminator: str = "\r\n",
+                 encoding: str = "utf-8",
+                 read_timeout: float = 1.0,
+                 range_m: float = 100.0,
+                 sound_velocity: float = 1500.0,
+                 drop_prob: float = 0.0,
+                 garble_prob: float = 0.0,
+                 logger: _WarningLogger | None = None,
+                 rng: random.Random | None = None) -> None:
         self._chan = ByteChannel(read_timeout)
         self._terminator = terminator
         self._encoding = encoding
@@ -207,20 +221,20 @@ class TestBackend:
 
     # ----- pyserial-like interface -----
     @property
-    def in_waiting(self):
+    def in_waiting(self) -> int:
         return self._chan.in_waiting
 
-    def read(self, size=1):
+    def read(self, size: int | None = 1) -> bytes:
         return self._chan.read(size)
 
     @property
-    def is_open(self):
+    def is_open(self) -> bool:
         return self._chan.is_open
 
-    def close(self):
+    def close(self) -> None:
         self._chan.close()
 
-    def write(self, data):
+    def write(self, data: bytes) -> int:
         # tx_bytes writes a binary $B<nn><payload> whole, with no terminator
         # (the payload may hold CR/LF), so it is answered as one command.
         whole = bytes(data).decode("latin-1")
@@ -234,7 +248,7 @@ class TestBackend:
         return len(data)
 
     # ----- internals -----
-    def _answer(self, command):
+    def _answer(self, command: str) -> None:
         for reply in self._replies(command):
             reply = self._maybe_fault(reply)
             if reply is None:
@@ -242,20 +256,20 @@ class TestBackend:
             self._chan.feed(
                 (reply + self._terminator).encode(self._encoding, "replace"))
 
-    def _replies(self, line):
+    def _replies(self, line: str) -> list[str]:
         if self._profile == "teensy":
             return teensy_replies(line)
         return succorfish_replies(line, self._range_m, self._sound_velocity)
 
-    def _maybe_fault(self, reply):
+    def _maybe_fault(self, reply: str) -> str | None:
         if self._drop_prob and self._rng.random() < self._drop_prob:
             if self._log:
-                self._log.warn(f"[test backend] dropped reply {reply!r}")
+                self._log.warning(f"[test backend] dropped reply {reply!r}")
             return None
         if self._garble_prob and self._rng.random() < self._garble_prob:
             garbled = _garble(reply, self._rng)
             if self._log:
-                self._log.warn(
+                self._log.warning(
                     f"[test backend] garbled reply {reply!r} -> {garbled!r}")
             return garbled
         return reply
