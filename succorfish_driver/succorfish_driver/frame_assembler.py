@@ -12,7 +12,7 @@ and the frame parser share one length rule.
 
 from collections.abc import Iterator
 
-from succorfish_driver.nm3_frame import header_layout
+from succorfish_driver.nm3_frame import INCOMPLETE_HEADER, header_layout
 
 
 _PRINTABLE = frozenset(range(0x20, 0x7F))
@@ -55,7 +55,7 @@ class FrameAssembler:
             return None
 
         header = header_layout(buf)
-        if header == 'incomplete':
+        if header is INCOMPLETE_HEADER:
             return None
         if header is not None:
             payload_start, nbytes = header

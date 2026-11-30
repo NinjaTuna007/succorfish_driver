@@ -10,6 +10,25 @@ stay with the caller. This module only cuts the header.
 """
 
 from dataclasses import dataclass
+from enum import Enum, auto
+from typing import Literal
+
+
+class Nm3FrameKind(Enum):
+    """Which NM3 frame ``parse`` cut: ``#B``, ``#U`` or ``#R``."""
+
+    BROADCAST = auto()
+    UNICAST = auto()
+    RANGE = auto()
+
+
+class _HeaderState(Enum):
+    INCOMPLETE = auto()
+
+
+# header_layout's answer while a ``#B`` / ``#U`` header has not all arrived:
+# the assembler waits for more bytes instead of treating the buffer as text.
+INCOMPLETE_HEADER = _HeaderState.INCOMPLETE
 
 
 def _as_bytes(data: bytes | bytearray | memoryview | str) -> bytes:
@@ -35,27 +54,29 @@ def _all_digits(buf: bytes, start: int, end: int) -> bool:
     return all(0x30 <= buf[i] <= 0x39 for i in range(start, end))
 
 
-def header_layout(buf: bytes | bytearray) -> tuple[int, int] | str | None:
+def header_layout(
+    buf: bytes | bytearray,
+) -> tuple[int, int] | Literal[_HeaderState.INCOMPLETE] | None:
     """Length-prefixed ``#B`` / ``#U`` layout, for the UART assembler.
 
-    Returns ``(payload_start, nbytes)``, ``'incomplete'`` when the header is
-    still short, or ``None`` when ``buf`` is not a data frame.
+    Returns ``(payload_start, nbytes)``, ``INCOMPLETE_HEADER`` when the header
+    is still short, or ``None`` when ``buf`` is not a data frame.
     """
     if not buf:
         return None
     if buf[0] != 0x23:  # '#'
         return None
     if len(buf) < 2:
-        return 'incomplete'
+        return INCOMPLETE_HEADER
     if buf[1] == 0x42:  # 'B'  #B<aaa><nn>
         if len(buf) < 7:
-            return 'incomplete'
+            return INCOMPLETE_HEADER
         if not _all_digits(buf, 2, 7):
             return None
         return (7, _digits2(buf, 5))
     if buf[1] == 0x55:  # 'U'  #U<nn>
         if len(buf) < 4:
-            return 'incomplete'
+            return INCOMPLETE_HEADER
         n = _digits2(buf, 2)
         if n is None:
             return None
@@ -149,7 +170,7 @@ class Nm3Frame:
     ``range_ticks`` is set only for ``#R`` replies.
     """
 
-    kind: str
+    kind: Nm3FrameKind
     payload: bytes
     source_address: int | None = None
     lqi: int | None = None
@@ -187,7 +208,7 @@ def parse(frame: bytes | str) -> Nm3Frame | None:
 
 def _parse_data(raw: bytes) -> Nm3Frame | None:
     header = header_layout(raw)
-    if header is None or header == 'incomplete':
+    if header is None or header is INCOMPLETE_HEADER:
         return None
     payload_start, nbytes = header
     payload_end = payload_start + nbytes
@@ -200,7 +221,7 @@ def _parse_data(raw: bytes) -> Nm3Frame | None:
         if source > 255:
             return None
         return Nm3Frame(
-            kind='broadcast',
+            kind=Nm3FrameKind.BROADCAST,
             source_address=source,
             payload=payload,
             lqi=lqi,
@@ -208,7 +229,7 @@ def _parse_data(raw: bytes) -> Nm3Frame | None:
             timestamp_count=timestamp,
         )
     return Nm3Frame(
-        kind='unicast',
+        kind=Nm3FrameKind.UNICAST,
         payload=payload,
         lqi=lqi,
         doppler=doppler,
@@ -224,7 +245,7 @@ def _parse_range(raw: bytes) -> Nm3Frame | None:
     if not ticks or not _all_digits(ticks, 0, len(ticks)):
         return None
     return Nm3Frame(
-        kind='range',
+        kind=Nm3FrameKind.RANGE,
         source_address=int(raw[2:5]),
         payload=b'',
         range_ticks=int(ticks),

@@ -3,6 +3,8 @@
 import pytest
 
 from succorfish_driver.nm3_frame import (
+    INCOMPLETE_HEADER,
+    Nm3FrameKind,
     broadcast_echo,
     build_broadcast,
     build_unicast,
@@ -14,7 +16,7 @@ from succorfish_driver.nm3_frame import (
 def test_broadcast_address_is_three_digits():
     frame = b'#B11105Hello'
     msg = parse(frame)
-    assert msg.kind == 'broadcast'
+    assert msg.kind is Nm3FrameKind.BROADCAST
     assert msg.source_address == 111
     assert msg.source_id == '111'
     assert msg.payload == b'Hello'
@@ -51,14 +53,14 @@ def test_address_above_255_rejected():
 
 def test_unicast_has_no_source_on_uplink():
     msg = parse(b'#U02OK')
-    assert msg.kind == 'unicast'
+    assert msg.kind is Nm3FrameKind.UNICAST
     assert msg.source_id is None
     assert msg.payload == b'OK'
 
 
 def test_range_ticks():
     msg = parse('#R111T32000')
-    assert msg.kind == 'range'
+    assert msg.kind is Nm3FrameKind.RANGE
     assert msg.source_id == '111'
     assert msg.range_ticks == 32000
 
@@ -74,7 +76,7 @@ def test_build_broadcast_and_unicast():
 def test_header_layout_matches_assembler_cases():
     assert header_layout(b'#B00705Hello') == (7, 5)
     assert header_layout(b'#U04') == (4, 4)
-    assert header_layout(b'#BUSY') == 'incomplete'
+    assert header_layout(b'#BUSY') is INCOMPLETE_HEADER
     assert header_layout(b'#BUSY\r\n') is None
     assert header_layout(b'#R001T1234') is None
 
