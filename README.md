@@ -96,10 +96,7 @@ If a `#B`/`#U` payload is 7-bit printable ASCII it is **also** published on
 only on `succorfish/rx_bytes`. `$C` CIR dumps are out of scope (not length-
 prefixed the same way).
 
-`DriverClient.write_bytes(...)` / `on_frame=` wrap this. Acoustic nodes still
-use the string path until a codec actually needs binary. ASCII digits vs packed
-DCCL bits is that codec, not these topics — in the usual checkout see
-`serial_ping_pkg/proto/README.md`.
+`DriverClient.write_bytes(...)` / `on_frame=` wrap this. DCCL `$K` and `$B` go out `write_bytes`. ASCII relay `$B` and `$Y` stay on `tx`. ASCII digits vs packed DCCL bits is the codec, not these topics — in the usual checkout see `serial_ping_pkg/proto/README.md`.
 
 ### SendCommand service
 
@@ -226,18 +223,19 @@ ros2 run succorfish_driver succorfish_driver_node --ros-args \
 Quick manual check once running:
 
 ```bash
-ros2 topic echo /succorfish/rx                       # watch inbound text lines
-ros2 topic echo /succorfish/rx_bytes                 # watch raw frames
-ros2 topic pub --once /succorfish/tx std_msgs/String "{data: '$P001'}"   # send a command
-ros2 service call /succorfish/send_command succorfish_msgs/srv/SendCommand \
-    "{command: '$P001', append_terminator: true, expect_regex: 'T\\d+', timeout: 3.0}"
+# After the namespace:=sam launch above. A driver with no namespace publishes /succorfish/…
+ros2 topic echo /sam/succorfish/rx
+ros2 topic echo /sam/succorfish/rx_bytes
+ros2 topic pub --once /sam/succorfish/tx std_msgs/String '{data: "$P001"}'
+ros2 service call /sam/succorfish/send_command succorfish_msgs/srv/SendCommand \
+    '{command: "$P001", append_terminator: true, expect_regex: "T\\d+", timeout: 3.0}'
 ```
 
 ## Tests
 
 ```bash
 colcon test --packages-select succorfish_driver
-# or directly (after sourcing the workspace install):
+# or, from the inner package directory that contains test/:
 python3 -m pytest test/ -q
 ```
 
