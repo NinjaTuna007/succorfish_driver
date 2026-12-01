@@ -184,8 +184,11 @@ Answers per the active `profile`, deterministically and with no port:
 
 - both: a `$B<nn><payload>` broadcast → `$B<nn>`, the NM3's answer when it
   takes the frame.
-- `succorfish`: `$P<id>` → `#R<id>T<ticks>`, where `ticks` encodes
-  `test.range_m` via the modem tick period (so the client recovers that range).
+- both: `$P<id>` → `#R<id>T<ticks>`, where `ticks` encodes `test.range_m`
+  at `test.sound_velocity` (one count is `nm3_frame.PING_TICK_S`, 31.25 µs of
+  one-way flight), so the client recovers that range. The Teensy forwards it
+  to the modem as the board does every line that is not its own
+  (`$Y`/`$G`/`$K`/`$Z`).
 - `teensy`: a `$Y` config is answered as the board answers it: `#A<id>` then
   `#Y,OK,<id>,<mode>` (`#Y,OK,<id>,T,<listen>,<period>` for a transmitter), or
   `#E,Y,<reason>,<command>` with the firmware's reason (`BAD_OWN_ID`,

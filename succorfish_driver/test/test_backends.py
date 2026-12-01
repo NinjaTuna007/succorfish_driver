@@ -8,12 +8,16 @@ import random
 
 from succorfish_driver.backends import (
     ByteChannel,
-    TICK_PERIOD_S,
     TestBackend,
     split_lines,
     succorfish_replies,
     teensy_replies,
 )
+from succorfish_driver.nm3_frame import PING_TICK_S
+
+
+def _teensy(command: str) -> list[str]:
+    return teensy_replies(command, 100.0, 1500.0)
 
 
 # --------------------------------------------------------------------------- #
@@ -49,12 +53,12 @@ def test_byte_channel_feed_read_close():
 # --------------------------------------------------------------------------- #
 
 def test_succorfish_ping_reply_encodes_range():
-    # 1500 m at 1500 m/s -> ticks = 1500 / (TICK_PERIOD_S * 1500) = 32000.
+    # 1500 m at 1500 m/s -> ticks = 1500 / (PING_TICK_S * 1500) = 32000.
     replies = succorfish_replies("$P007", range_m=1500.0, sound_velocity=1500.0)
     assert replies == ["#R007T32000"]
     # And the client-side conversion recovers the range.
     ticks = int(replies[0].split("T")[1])
-    assert abs(TICK_PERIOD_S * 1500.0 * ticks - 1500.0) < 1e-6
+    assert abs(PING_TICK_S * 1500.0 * ticks - 1500.0) < 1e-6
 
 
 def test_succorfish_ignores_non_ping():
@@ -63,31 +67,37 @@ def test_succorfish_ignores_non_ping():
 
 def test_teensy_config_is_acked_like_the_board():
     # The modem's #A, then the Teensy's #Y,OK in the firmware's format.
-    assert teensy_replies("$Y101R") == ["#A101", "#Y,OK,101,R"]
-    assert teensy_replies("$Y007w") == ["#A007", "#Y,OK,007,W"]
-    assert teensy_replies("$Y042T0074s") == ["#A042", "#Y,OK,042,T,007,4"]
-    assert teensy_replies("$Y043T0420012") == ["#A043", "#Y,OK,043,T,042,12"]
+    assert _teensy("$Y101R") == ["#A101", "#Y,OK,101,R"]
+    assert _teensy("$Y007w") == ["#A007", "#Y,OK,007,W"]
+    assert _teensy("$Y042T0074s") == ["#A042", "#Y,OK,042,T,007,4"]
+    assert _teensy("$Y043T0420012") == ["#A043", "#Y,OK,043,T,042,12"]
 
 
 def test_teensy_refuses_config_with_the_firmware_reason():
-    assert teensy_replies("$Y999R") == ["#E,Y,BAD_OWN_ID,$Y999R"]
-    assert teensy_replies("$Y07R") == ["#E,Y,BAD_OWN_ID,$Y07R"]
-    assert teensy_replies("$Y0²7R") == ["#E,Y,BAD_OWN_ID,$Y0²7R"]
-    assert teensy_replies("$Y042Wx") == ["#E,Y,BAD_EXTRA,$Y042Wx"]
-    assert teensy_replies("$Y042Rx") == ["#E,Y,BAD_ARGS,$Y042Rx"]
-    assert teensy_replies("$Y042T9994s") == ["#E,Y,BAD_LISTEN_ID,$Y042T9994s"]
-    assert teensy_replies("$Y042T0000s") == ["#E,Y,BAD_PERIOD,$Y042T0000s"]
-    assert teensy_replies("$Y042T0003601s") == ["#E,Y,BAD_PERIOD,$Y042T0003601s"]
-    assert teensy_replies("$Y042X") == ["#E,Y,BAD_MODE,$Y042X"]
+    assert _teensy("$Y999R") == ["#E,Y,BAD_OWN_ID,$Y999R"]
+    assert _teensy("$Y07R") == ["#E,Y,BAD_OWN_ID,$Y07R"]
+    assert _teensy("$Y0²7R") == ["#E,Y,BAD_OWN_ID,$Y0²7R"]
+    assert _teensy("$Y042Wx") == ["#E,Y,BAD_EXTRA,$Y042Wx"]
+    assert _teensy("$Y042Rx") == ["#E,Y,BAD_ARGS,$Y042Rx"]
+    assert _teensy("$Y042T9994s") == ["#E,Y,BAD_LISTEN_ID,$Y042T9994s"]
+    assert _teensy("$Y042T0000s") == ["#E,Y,BAD_PERIOD,$Y042T0000s"]
+    assert _teensy("$Y042T0003601s") == ["#E,Y,BAD_PERIOD,$Y042T0003601s"]
+    assert _teensy("$Y042X") == ["#E,Y,BAD_MODE,$Y042X"]
 
 
 def test_teensy_fake_ignores_gps_and_telemetry():
-    assert teensy_replies("$G59.0,18.0") == []
-    assert teensy_replies("$K05hello") == []
+    assert _teensy("$G59.0,18.0") == []
+    assert _teensy("$K05hello") == []
+    assert _teensy("$ZTICKHZ?") == []
+
+
+def test_teensy_forwards_a_ping_to_the_modem():
+    """The board passes $P on in every mode; the modem answers #R as it would on its own."""
+    assert teensy_replies("$P001", 150.0, 1500.0) == ["#R001T3200"]   # 150 m = 100 ms = 3200 counts
 
 
 def test_fakes_echo_a_whole_broadcast_as_the_nm3_does():
-    for replies in (teensy_replies, lambda c: succorfish_replies(c, 100.0, 1500.0)):
+    for replies in (_teensy, lambda c: succorfish_replies(c, 100.0, 1500.0)):
         assert replies("$B05He\nlo") == ["$B05"]
         assert replies("$B02OK") == ["$B02"]
         # Not the length the header says: the modem would still be waiting, or refuse it.

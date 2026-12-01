@@ -1,6 +1,7 @@
 """NM3 data-frame codec and the air time of one data packet. No ROS and no serial port.
 
-The modem frame is ``$B`` / ``#B``, ``$U`` / ``#U``, and ``#R``. The address is
+The modem frame is ``$B`` / ``#B``, ``$U`` / ``#U``, and ``#R``, the answer to a
+``$P`` ping (or ``#TO`` when none comes back). The address is
 the three-digit modem id (0–255). The two-digit length counts payload bytes.
 Anything after that payload is an optional ASCII trailer (``Q`` link quality,
 ``D`` Doppler, ``T`` timestamp), not part of the payload.
@@ -21,6 +22,14 @@ _DATA_PACKET_FIXED_S = 0.105
 _DATA_PACKET_S_PER_BYTE = 0.0125
 _DATA_PACKET_OVERHEAD_BYTES = 16
 _DATA_PACKET_MAX_BYTES = 99
+_MAX_MODEM_ADDRESS = 255
+
+# NM3 serial-command manual, $P: "the propagation time <ttt> is a 16 kHz
+# counter. Range = <ttt> x c x 3.125e-5". The counter runs over the round
+# trip, so one count is 31.25 us of one-way flight.
+PING_TICK_S = 3.125e-5
+# What the NM3 writes when no ping reply came back.
+PING_TIMEOUT_LINE = '#TO'
 
 
 class Nm3FrameKind(Enum):
@@ -152,11 +161,21 @@ def broadcast_echo(command: bytes | str) -> str | None:
     return raw[:4].decode('ascii')
 
 
+def _checked_address(address: int | str) -> int:
+    addr = int(address)
+    if addr < 0 or addr > _MAX_MODEM_ADDRESS:
+        raise ValueError(f'modem address {addr} is outside 0–{_MAX_MODEM_ADDRESS}')
+    return addr
+
+
+def build_ping(address: int | str) -> str:
+    """``$P<aaa>``: ping modem ``address``; it answers ``#R<aaa>T<ticks>`` or ``#TO``."""
+    return f'$P{_checked_address(address):03d}'
+
+
 def build_unicast(address: int | str, payload: bytes | str) -> bytes:
     """``$U<aaa><nn><payload>``. ``address`` is the destination modem id."""
-    addr = int(address)
-    if addr < 0 or addr > 255:
-        raise ValueError(f'modem address {addr} is outside 0–255')
+    addr = _checked_address(address)
     raw = _as_bytes(payload)
     if len(raw) > _DATA_PACKET_MAX_BYTES:
         raise ValueError(
@@ -201,7 +220,8 @@ class Nm3Frame:
 
     ``source_id`` is the zero-padded modem address (``'111'``). Unicast
     uplinks (``#U``) do not carry a source address, so it is ``None``.
-    ``range_ticks`` is set only for ``#R`` replies.
+    ``range_ticks`` is set only for ``#R`` replies: the one-way flight is
+    ``range_ticks * PING_TICK_S`` seconds.
     """
 
     kind: Nm3FrameKind
@@ -252,7 +272,7 @@ def _parse_data(raw: bytes) -> Nm3Frame | None:
     lqi, doppler, timestamp = _parse_trailer(raw[payload_end:])
     if raw[1] == ord('B'):
         source = int(raw[2:5])
-        if source > 255:
+        if source > _MAX_MODEM_ADDRESS:
             return None
         return Nm3Frame(
             kind=Nm3FrameKind.BROADCAST,

@@ -4,9 +4,11 @@ import pytest
 
 from succorfish_driver.nm3_frame import (
     INCOMPLETE_HEADER,
+    PING_TICK_S,
     Nm3FrameKind,
     broadcast_echo,
     build_broadcast,
+    build_ping,
     build_unicast,
     data_packet_duration_s,
     header_layout,
@@ -64,6 +66,15 @@ def test_range_ticks():
     assert msg.kind is Nm3FrameKind.RANGE
     assert msg.source_id == '111'
     assert msg.range_ticks == 32000
+
+
+def test_build_ping_and_its_tick():
+    assert build_ping(1) == '$P001'
+    assert build_ping('042') == '$P042'
+    with pytest.raises(ValueError):
+        build_ping(256)
+    # 32000 counts of the 16 kHz round-trip counter: one second each way.
+    assert parse('#R111T32000').range_ticks * PING_TICK_S == pytest.approx(1.0)
 
 
 def test_build_broadcast_and_unicast():

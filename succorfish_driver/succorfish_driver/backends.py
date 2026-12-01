@@ -15,7 +15,8 @@ Two backends ship:
 * ``test`` (a.k.a. ``dummy``) -- an in-memory pretend modem. No hardware: it
   answers commands the way a modem would (``$P<id>`` -> ``#R<id>T<ticks>``,
   ``$B<nn><payload>`` -> ``$B<nn>``; with the teensy profile,
-  ``$Y<id><mode>`` -> ``#A<id>`` then ``#Y,OK,...``),
+  ``$Y<id><mode>`` -> ``#A<id>`` then ``#Y,OK,...``, and the rest goes on to
+  the modem as the board forwards it),
   with optional fault injection. Good for exercising the behavioural loops with
   zero dependencies.
 """
@@ -25,12 +26,7 @@ import re
 import threading
 from typing import Protocol
 
-from succorfish_driver.nm3_frame import broadcast_echo
-
-
-# Succorfish two-way travel-time tick period (s): the modem counts #R ticks
-# at 32 kHz.
-TICK_PERIOD_S = 0.00003125
+from succorfish_driver.nm3_frame import PING_TICK_S, broadcast_echo
 
 _LINE_SPLIT = re.compile(r"\r\n|\n|\r")
 
@@ -131,7 +127,7 @@ def succorfish_replies(command: str, range_m: float, sound_velocity: float) -> l
     command = command.strip()
     if command.startswith("$P") and len(command) >= 5:
         modem_id = command[2:5]
-        ticks = int(round(range_m / (TICK_PERIOD_S * sound_velocity)))
+        ticks = int(round(range_m / (PING_TICK_S * sound_velocity)))
         return [f"#R{modem_id}T{ticks}"]
     return []
 
@@ -151,21 +147,27 @@ def _address(text: str) -> str | None:
     return text[:3]
 
 
-def teensy_replies(command: str) -> list[str]:
+# The board's own commands: config, GPS, telemetry, bench. Every other line
+# goes on to the modem (owtt_teensy owtt_host.cpp).
+_TEENSY_COMMANDS = ("$Y", "$G", "$K", "$Z")
+
+
+def teensy_replies(command: str, range_m: float, sound_velocity: float) -> list[str]:
     """Reply lines a Teensy OWTT front-end would emit for ``command`` (or ``[]``).
 
     A ``$Y<own_id><mode><args>`` config is checked in the firmware's order and
     answered as the board answers it: ``#A<id>`` from the modem, then
     ``#Y,OK,<id>,<W|R>`` or ``#Y,OK,<id>,T,<listen>,<period>``. A config the
     board refuses gets ``#E,Y,<reason>,<command>`` with the firmware's reason.
-    The OWTT nodes gate startup on ``#Y,OK`` and retry on ``#E,Y``. A
-    ``$B<nn><payload>`` broadcast gets the modem's ``$B<nn>``. Anything else
-    gets no reply from this fake.
+    The OWTT nodes gate startup on ``#Y,OK`` and retry on ``#E,Y``. ``$G``,
+    ``$K`` and ``$Z`` get no reply from this fake. Anything else the board
+    forwards to the modem, which answers as ``succorfish_replies`` does: a
+    ``$B<nn><payload>`` with ``$B<nn>``, a ``$P<id>`` with the ``#R`` for
+    ``range_m`` at ``sound_velocity``.
     """
-    echo = broadcast_echo(command)
-    if echo is not None:
-        return [echo]
     line = command.strip()
+    if not line.startswith(_TEENSY_COMMANDS):
+        return succorfish_replies(command, range_m, sound_velocity)
     if not line.startswith("$Y"):
         return []
     own = _address(line[2:])
@@ -258,7 +260,7 @@ class TestBackend:
 
     def _replies(self, line: str) -> list[str]:
         if self._profile == "teensy":
-            return teensy_replies(line)
+            return teensy_replies(line, self._range_m, self._sound_velocity)
         return succorfish_replies(line, self._range_m, self._sound_velocity)
 
     def _maybe_fault(self, reply: str) -> str | None:
