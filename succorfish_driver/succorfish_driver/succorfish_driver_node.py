@@ -28,12 +28,15 @@ the wire while ``SendCommand`` is still waiting for a reply. Optional
 The node is one module past 300 lines because the port, the reader thread,
 the TX session and the ``SendCommand`` wait share state only this class
 touches; the framing (``frame_assembler``, ``nm3_frame``) and the pretend
-modem (``backends``) are their own modules.
+modem (``backends``) are their own modules. The stall watch is here too: it
+reads a timestamp only the reader writes, and it exits the process instead of
+publishing a warning through the DDS lock it is watching for.
 """
 
 import os
 import re
 import signal
+import sys
 import threading
 import time
 from collections import deque
@@ -63,6 +66,17 @@ _TEST_BACKENDS = ("test", "dummy")
 _WAITING_LOG_PERIOD_S = 30.0
 
 
+def _reader_stalled(beat_s: float, now_s: float, stall_s: float) -> bool:
+    """True when the reader has not marked progress for longer than ``stall_s``.
+
+    ``beat_s`` and ``now_s`` are monotonic seconds. A beat of 0 means the
+    reader has not started, which is not a stall.
+    """
+    if beat_s <= 0.0:
+        return False
+    return now_s - beat_s > stall_s
+
+
 def first_match(lines: Iterable[str], regex: re.Pattern) -> str | None:
     """Return the first line ``regex`` finds a match in (``search``), else ``None``."""
     for line in lines:
@@ -85,6 +99,10 @@ class SuccorfishDriver(Node):
         self.declare_parameter("command_terminator", "\r\n")
         self.declare_parameter("encoding", "utf-8")
         self.declare_parameter("reconnect_delay_s", 2.0)
+        # Longer than a blocking read and a reconnect wait. Past this with no
+        # reader progress, the process exits: a FastDDS shared-memory deadlock
+        # sticks the publish inside the reader, so the thread never raises.
+        self.declare_parameter("reader_stall_s", 10.0)
         self.declare_parameter("recent_lines_buffer", 200)
         self.declare_parameter("min_tx_gap_s", 0.0)
         self.declare_parameter("profile", "succorfish")
@@ -107,6 +125,7 @@ class SuccorfishDriver(Node):
         self.command_terminator = gp("command_terminator").get_parameter_value().string_value
         self.encoding = gp("encoding").get_parameter_value().string_value
         self.reconnect_delay_s = gp("reconnect_delay_s").get_parameter_value().double_value
+        self.reader_stall_s = gp("reader_stall_s").get_parameter_value().double_value
         buf_len = gp("recent_lines_buffer").get_parameter_value().integer_value
         self.min_tx_gap_s = gp("min_tx_gap_s").get_parameter_value().double_value
         self.profile = gp("profile").get_parameter_value().string_value
@@ -116,6 +135,12 @@ class SuccorfishDriver(Node):
         if self.backend not in _SERIAL_BACKENDS + _TEST_BACKENDS:
             raise ValueError(
                 f"succorfish_driver_node: unknown backend '{self.backend}'; valid: serial, test.")
+        quiet_s = max(self.serial_timeout, self.reconnect_delay_s)
+        if self.reader_stall_s <= quiet_s:
+            raise ValueError(
+                f"succorfish_driver_node: reader_stall_s={self.reader_stall_s} must be longer "
+                f"than serial.timeout ({self.serial_timeout}) and reconnect_delay_s "
+                f"({self.reconnect_delay_s}); a healthy read or reconnect lasts that long.")
 
         self._assembler = FrameAssembler(encoding=self.encoding)
         self._ser = None
@@ -169,8 +194,11 @@ class SuccorfishDriver(Node):
             f"bridging {source}  ->  RX:{Topics.RX_TOPIC}  TX:{Topics.TX_TOPIC}  "
             f"RX_BYTES:{Topics.RX_BYTES_TOPIC}  TX_BYTES:{Topics.TX_BYTES_TOPIC}")
 
+        self._reader_beat = time.monotonic()
         self._reader = threading.Thread(target=self._reader_loop, daemon=True)
+        self._reader_watch = threading.Thread(target=self._watch_reader, daemon=True)
         self._reader.start()
+        self._reader_watch.start()
 
     # ----- serial lifecycle -------------------------------------------------
 
@@ -253,8 +281,27 @@ class SuccorfishDriver(Node):
 
     # ----- reader thread ----------------------------------------------------
 
+    def _watch_reader(self) -> None:
+        """Exit the process if the reader stops marking progress.
+
+        The stall seen on the sticks is the reader's publish blocked in
+        FastDDS shared memory, with every thread on that participant lock, so
+        this thread does not log through ROS and does not try to close the
+        port. The next bringup starts a new process. ``_stop_event`` ends the
+        wait on shutdown, before the limit can fire.
+        """
+        while not self._stop_event.wait(1.0):
+            if not _reader_stalled(self._reader_beat, time.monotonic(), self.reader_stall_s):
+                continue
+            sys.stderr.write(
+                "succorfish_driver_node: reader made no progress for "
+                f"{self.reader_stall_s:.0f}s; exiting\n")
+            sys.stderr.flush()
+            os._exit(1)
+
     def _reader_loop(self) -> None:
         while self._running:
+            self._reader_beat = time.monotonic()
             ser = self._ser
             if ser is None:
                 self._connect()

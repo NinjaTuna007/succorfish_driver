@@ -16,6 +16,9 @@
     command_terminator: "\r\n"
     encoding: "utf-8"
     reconnect_delay_s: 2.0
+    # Exit if the reader marks no progress for this long. Longer than
+    # serial.timeout and reconnect_delay_s; a shared-memory deadlock never raises.
+    reader_stall_s: 10.0
     recent_lines_buffer: 200
     # Seconds to wait after a TX before the next one (0 = no extra spacing).
     # SendCommand still holds the TX session until its reply wait finishes, so

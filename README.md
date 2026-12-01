@@ -132,12 +132,17 @@ Two bundled config files, one per hardware stack:
 
 Parameters: `serial.port`, `serial.port_fallback`, `serial.baudrate`,
 `serial.timeout`, `command_terminator`, `encoding`, `reconnect_delay_s`,
+`reader_stall_s`,
 `recent_lines_buffer`, `min_tx_gap_s`, `profile`, `backend`. The node
 reconnects automatically on link loss. A port given with `serial_port:=`
 (`serial.port_override`, e.g. a `/dev/serial/by-id/` link) is the only port the
 driver opens: while it is missing the driver waits for it and says so, and never
 falls back to the profile's ports, which may belong to another box. An unknown
-`backend` stops the node at startup.
+`backend` stops the node at startup. `reader_stall_s` (default 10) is how long
+the reader may go without marking progress before the process exits. A FastDDS
+shared-memory deadlock sticks the publish inside the reader and raises nothing;
+the next bringup starts a new process. The limit has to be longer than
+`serial.timeout` and `reconnect_delay_s`.
 
 Outbound writes share one TX session: `SendCommand` holds it until the optional
 reply wait finishes, so a second node publishing on `succorfish/tx` cannot land
