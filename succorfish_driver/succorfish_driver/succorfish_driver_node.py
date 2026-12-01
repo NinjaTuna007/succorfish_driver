@@ -287,8 +287,8 @@ class SuccorfishDriver(Node):
         The stall seen on the sticks is the reader's publish blocked in
         FastDDS shared memory, with every thread on that participant lock, so
         this thread does not log through ROS and does not try to close the
-        port. The next bringup starts a new process. ``_stop_event`` ends the
-        wait on shutdown, before the limit can fire.
+        port. succorfish_driver.launch respawns it with a new process.
+        ``_stop_event`` ends the wait on shutdown, before the limit can fire.
         """
         while not self._stop_event.wait(1.0):
             if not _reader_stalled(self._reader_beat, time.monotonic(), self.reader_stall_s):

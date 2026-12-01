@@ -37,8 +37,13 @@
     <arg name="use_sim_time" default="false"
          description="Stamp rx frames with the ROS clock from /clock (true when /clock drives the graph, e.g. a bag replay)."/>
 
+    <!-- Respawned: the node exits when its reader stalls (reader_stall_s), and
+         a fresh process clears the stuck shared-memory publish. A startup error
+         (an unknown backend, a bad reader_stall_s) also exits, so it repeats in
+         the log every respawn_delay seconds until the launch is fixed. -->
     <node pkg="succorfish_driver" exec="succorfish_driver_node"
-          name="succorfish_driver_node" namespace="$(var namespace)" output="screen">
+          name="succorfish_driver_node" namespace="$(var namespace)" output="screen"
+          respawn="true" respawn_delay="3.0">
         <param from="$(var config_file)"/>
         <param name="serial.port_override" type="str" value="$(var serial_port)"/>
         <param name="min_tx_gap_s" type="float" value="$(var min_tx_gap_s)"/>

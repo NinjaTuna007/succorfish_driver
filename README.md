@@ -140,9 +140,21 @@ driver opens: while it is missing the driver waits for it and says so, and never
 falls back to the profile's ports, which may belong to another box. An unknown
 `backend` stops the node at startup. `reader_stall_s` (default 10) is how long
 the reader may go without marking progress before the process exits. A FastDDS
-shared-memory deadlock sticks the publish inside the reader and raises nothing;
-the next bringup starts a new process. The limit has to be longer than
+shared-memory deadlock sticks the publish inside the reader and raises nothing,
+so a fresh process is the way out. The limit has to be longer than
 `serial.timeout` and `reconnect_delay_s`.
+
+`succorfish_driver.launch` respawns the driver 3 s after it exits, so a
+stalled reader comes back on its own: a stall exits without writing anything,
+the new process reopens the same port and serves the same topics and service,
+and the shutdown command a client registered is latched and reaches it. A
+driver killed by hand (SIGTERM) shuts down gracefully instead: it writes that
+shutdown command (WIRE on a Teensy) and then comes back, while the leader or
+follower does not send its `$Y` again. To stop the driver, stop the launch
+(Ctrl-C stops it for good); to restart it, restart the whole bringup. A
+startup error such as an unknown `backend` exits too, and then repeats in the
+log every 3 s, its traceback between launch's "process has died" and "process
+started" lines, until the launch is fixed.
 
 Outbound writes share one TX session: `SendCommand` holds it until the optional
 reply wait finishes, so a second node publishing on `succorfish/tx` cannot land
