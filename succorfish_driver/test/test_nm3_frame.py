@@ -8,6 +8,7 @@ from succorfish_driver.nm3_frame import (
     broadcast_echo,
     build_broadcast,
     build_unicast,
+    data_packet_duration_s,
     header_layout,
     parse,
 )
@@ -79,6 +80,22 @@ def test_header_layout_matches_assembler_cases():
     assert header_layout(b'#BUSY') is INCOMPLETE_HEADER
     assert header_layout(b'#BUSY\r\n') is None
     assert header_layout(b'#R001T1234') is None
+
+
+def test_data_packet_duration_follows_the_manual():
+    # 0.105 + (n + 16) * 0.0125. 24 is the locked leader pose.
+    assert data_packet_duration_s(0) == pytest.approx(0.305)
+    assert data_packet_duration_s(24) == pytest.approx(0.605)
+    assert data_packet_duration_s(99) == pytest.approx(1.5425)
+
+
+def test_data_packet_duration_rejects_a_length_the_field_cannot_name():
+    with pytest.raises(ValueError, match='0–99'):
+        data_packet_duration_s(100)
+    with pytest.raises(ValueError, match='0–99'):
+        data_packet_duration_s(-1)
+    with pytest.raises(TypeError, match='int'):
+        data_packet_duration_s(24.0)
 
 
 def test_broadcast_echo_is_the_header_of_a_whole_broadcast():

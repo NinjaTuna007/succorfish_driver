@@ -1,4 +1,4 @@
-"""NM3 data-frame codec. No ROS and no serial port.
+"""NM3 data-frame codec and the air time of one data packet. No ROS and no serial port.
 
 The modem frame is ``$B`` / ``#B``, ``$U`` / ``#U``, and ``#R``. The address is
 the three-digit modem id (0–255). The two-digit length counts payload bytes.
@@ -6,12 +6,21 @@ Anything after that payload is an optional ASCII trailer (``Q`` link quality,
 ``D`` Doppler, ``T`` timestamp), not part of the payload.
 
 Application layouts (ASCII position, DCCL, the stick timestamp envelope)
-stay with the caller. This module only cuts the header.
+stay with the caller. This module cuts the header, and gives how long a data
+packet occupies the channel (Delphis user guide v4, section 5.2).
 """
 
 from dataclasses import dataclass
 from enum import Enum, auto
 from typing import Literal
+
+# Delphis user guide v4 §5.2: a data packet of n payload bytes occupies the
+# channel for 0.105 + (n + 16) * 0.0125 seconds. The 16 bytes are the modem's
+# own overhead; n is the $B / $U length field, two digits.
+_DATA_PACKET_FIXED_S = 0.105
+_DATA_PACKET_S_PER_BYTE = 0.0125
+_DATA_PACKET_OVERHEAD_BYTES = 16
+_DATA_PACKET_MAX_BYTES = 99
 
 
 class Nm3FrameKind(Enum):
@@ -89,11 +98,13 @@ def length_prefixed(prefix: bytes | str, payload: bytes | str) -> bytes:
 
     ``prefix`` is ASCII (``b'$B'``, ``b'$K'``, …). ``payload`` is ``bytes`` or
     ``str``. The length field is always two digits, so a 5-byte payload is
-    ``05``. Payloads longer than 99 bytes do not fit the field.
+    ``05``. Payloads longer than the two-digit length field do not fit.
     """
     raw = _as_bytes(payload)
-    if len(raw) > 99:
-        raise ValueError(f'payload is {len(raw)} bytes; NM3 length is two digits')
+    if len(raw) > _DATA_PACKET_MAX_BYTES:
+        raise ValueError(
+            f'payload is {len(raw)} bytes; NM3 length is two digits, '
+            f'0–{_DATA_PACKET_MAX_BYTES}')
     if isinstance(prefix, str):
         prefix = prefix.encode('ascii')
     return prefix + f'{len(raw):02d}'.encode('ascii') + raw
@@ -102,6 +113,27 @@ def length_prefixed(prefix: bytes | str, payload: bytes | str) -> bytes:
 def build_broadcast(payload: bytes | str) -> bytes:
     """``$B<nn><payload>``."""
     return length_prefixed(b'$B', payload)
+
+
+def data_packet_duration_s(payload_bytes: int) -> float:
+    """Seconds one NM3 data packet of ``payload_bytes`` occupies the channel.
+
+    Delphis user guide v4 §5.2: ``0.105 + (n + 16) * 0.0125``. ``n`` is the
+    payload after the ``$B<nn>`` or ``$U<aaa><nn>`` header. Raises ``TypeError``
+    unless ``payload_bytes`` is an int, and ``ValueError`` outside 0–99, which
+    is all the two-digit length field can name.
+    """
+    if isinstance(payload_bytes, bool) or not isinstance(payload_bytes, int):
+        raise TypeError(
+            'data_packet_duration_s: payload_bytes must be an int, '
+            f'got {type(payload_bytes).__name__}')
+    if not 0 <= payload_bytes <= _DATA_PACKET_MAX_BYTES:
+        raise ValueError(
+            f'data_packet_duration_s: payload_bytes={payload_bytes}, '
+            f'the NM3 length field is 0–{_DATA_PACKET_MAX_BYTES}')
+    return (
+        _DATA_PACKET_FIXED_S
+        + (payload_bytes + _DATA_PACKET_OVERHEAD_BYTES) * _DATA_PACKET_S_PER_BYTE)
 
 
 def broadcast_echo(command: bytes | str) -> str | None:
@@ -126,8 +158,10 @@ def build_unicast(address: int | str, payload: bytes | str) -> bytes:
     if addr < 0 or addr > 255:
         raise ValueError(f'modem address {addr} is outside 0–255')
     raw = _as_bytes(payload)
-    if len(raw) > 99:
-        raise ValueError(f'payload is {len(raw)} bytes; NM3 length is two digits')
+    if len(raw) > _DATA_PACKET_MAX_BYTES:
+        raise ValueError(
+            f'payload is {len(raw)} bytes; NM3 length is two digits, '
+            f'0–{_DATA_PACKET_MAX_BYTES}')
     return b'$U' + f'{addr:03d}'.encode('ascii') + f'{len(raw):02d}'.encode('ascii') + raw
 
 
